@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Научный Монитор — Лента конференций и журналов</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --primary: #1e40af;
+      --primary-hover: #1d4ed8;
+      --text: #111827;
+      --muted: #4b5563;
+      --border: #e5e7eb;
+      --green-bg: #dcfce7;
+      --green-text: #166534;
+      --blue-bg: #dbeafe;
+      --blue-text: #1e40af;
+      --amber-bg: #fef3c7;
+      --amber-text: #92400e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); line-height: 1.5; padding: 20px; }
+    .container { max-width: 1120px; margin: 0 auto; }
+    header { background: var(--card); padding: 24px; border-radius: 14px; border: 1px solid var(--border); margin-bottom: 20px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
+    h1 { font-size: 24px; font-weight: 700; color: var(--text); }
+    .subtitle { color: var(--muted); font-size: 14px; margin-top: 4px; }
+    .status-badge { background: var(--green-bg); color: var(--green-text); padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+    .controls { background: var(--card); padding: 20px; border-radius: 14px; border: 1px solid var(--border); margin-bottom: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    input, select { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; background: #fff; }
+    .feed { display: flex; flex-direction: column; gap: 14px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; transition: box-shadow 0.2s; }
+    .card:hover { box-shadow: 0 6px 20px rgba(0,0,0,0.06); }
+    .card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .badge { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; }
+    .badge-free { background: var(--green-bg); color: var(--green-text); }
+    .badge-paid { background: var(--amber-bg); color: var(--amber-text); }
+    .badge-index { background: var(--blue-bg); color: var(--blue-text); }
+    .badge-source { background: #f3f4f6; color: #374151; }
+    .score { font-size: 13px; font-weight: 700; color: var(--primary); }
+    .card-title { font-size: 18px; font-weight: 700; margin-bottom: 8px; display: block; color: var(--text); text-decoration: none; }
+    .card-title:hover { color: var(--primary); text-decoration: underline; }
+    .card-summary { font-size: 14px; color: var(--muted); margin-bottom: 14px; }
+    .card-meta { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 16px; }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 8px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; transition: background 0.15s; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: #eef2ff; color: var(--primary); }
+    .btn-secondary:hover { background: #e0e7ff; }
+    .empty { text-align: center; padding: 40px; background: var(--card); border-radius: 14px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Персональный монитор конференций и журналов</h1>
+        <div class="subtitle">Ежедневный автоматический сбор (58 источников) и ИИ-анализ научных площадок</div>
+      </div>
+      <div class="status-badge" id="updateStatus">Загрузка базы...</div>
+    </header>
+
+    <div class="controls">
+      <input type="text" id="searchInput" placeholder="Поиск по названию, теме, вузу..." />
+      <select id="categoryFilter">
+        <option value="all">Все категории источников</option>
+        <option value="Агрегаторы">Агрегаторы</option>
+        <option value="Вузы и НИИ">Вузы и НИИ</option>
+        <option value="Каталоги РИНЦ/ВАК">Каталоги РИНЦ/ВАК</option>
+        <option value="Гранты и форумы">Гранты и форумы</option>
+        <option value="Телеграм и ВК">Телеграм и ВК</option>
+      </select>
+      <select id="freeFilter">
+        <option value="all">Любая стоимость</option>
+        <option value="free">Только бесплатные</option>
+      </select>
+      <select id="indexFilter">
+        <option value="all">Любая индексация</option>
+        <option value="РИНЦ">РИНЦ</option>
+        <option value="ВАК">ВАК</option>
+      </select>
+    </div>
+
+    <div class="feed" id="feedContainer"></div>
+  </div>
+
+  <script>
+    let allItems = [];
+
+    async function loadData() {
+      try {
+        const res = await fetch('./data.json?t=' + Date.now());
+        if (!res.ok) throw new Error('Нет файла data.json');
+        const data = await res.json();
+        allItems = data.items || [];
+        document.getElementById('updateStatus').textContent = `Обновлено: ${data.updated_at} · Найдено: ${allItems.length}`;
+        renderFeed();
+      } catch (e) {
+        document.getElementById('updateStatus').textContent = 'Демо-режим (запустите парсер)';
+        allItems = [
+          {
+            id: 'demo1',
+            title: 'IV Всероссийская научно-практическая конференция «Цифровые инструменты в образовании» (СурГПУ)',
+            category: 'Вузы и НИИ',
+            source_name: 'СурГПУ',
+            page_url: 'https://www.surgpu.ru/nauka/',
+            doc_url: '',
+            is_free: true,
+            indexing: 'РИНЦ',
+            ai_policy: 'Разрешено с декларацией',
+            deadline: '02.04.2027',
+            relevance_score: 99,
+            summary: 'Бесплатное участие и публикация в сборнике РИНЦ. Приём статей по цифровизации и ИИ в образовании.'
+          }
+        ];
+        renderFeed();
+      }
+    }
+
+    function downloadInfoLetter(item) {
+      if (item.doc_url && item.doc_url.startsWith('http')) {
+        window.open(item.doc_url, '_blank');
+        return;
+      }
+      const content = [
+        'КАРТОЧКА НАУЧНОГО МЕРОПРИЯТИЯ / ЖУРНАЛА',
+        '========================================',
+        `Название: ${item.title}`,
+        `Источник: ${item.source_name} (${item.category})`,
+        `Ссылка на страницу: ${item.page_url}`,
+        `Условия оплаты: ${item.is_free ? 'Бесплатно' : 'Требуется уточнение оргвзноса'}`,
+        `Индексация: ${item.indexing}`,
+        `Политика в отношении ИИ: ${item.ai_policy}`,
+        `Срок подачи: ${item.deadline}`,
+        '',
+        'Краткое описание:',
+        item.summary,
+        '',
+        'ШАБЛОН ЗАЯВКИ И ДЕКЛАРАЦИИ ИИ:',
+        'Автор: Зверев Кирилл Александрович (УрФУ, ИФКСиМП, направление 39.03.03)',
+        'Научный руководитель: Санников Максим Николаевич, старший преподаватель кафедры ОРМ УрФУ',
+        'Декларация ИИ: При подготовке материалов использованы генеративные языковые модели для структурирования и редактуры текста. Автор несёт полную ответственность за достоверность данных.'
+      ].join('\n');
+
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `info_${item.id}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function renderFeed() {
+      const q = document.getElementById('searchInput').value.toLowerCase();
+      const cat = document.getElementById('categoryFilter').value;
+      const free = document.getElementById('freeFilter').value;
+      const idx = document.getElementById('indexFilter').value;
+
+      const filtered = allItems.filter(item => {
+        const matchQ = !q || item.title.toLowerCase().includes(q) || (item.summary && item.summary.toLowerCase().includes(q)) || item.source_name.toLowerCase().includes(q);
+        const matchCat = cat === 'all' || item.category === cat;
+        const matchFree = free === 'all' || (free === 'free' && item.is_free);
+        const matchIdx = idx === 'all' || (item.indexing && item.indexing.toUpperCase().includes(idx));
+        return matchQ && matchCat && matchFree && matchIdx;
+      });
+
+      const container = document.getElementById('feedContainer');
+      if (filtered.length === 0) {
+        container.innerHTML = '<div class="empty">По выбранным фильтрам ничего не найдено. Попробуйте сбросить фильтры.</div>';
+        return;
+      }
+
+      container.innerHTML = '';
+      filtered.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <div class="card-top">
+            <div class="badges">
+              <span class="badge ${item.is_free ? 'badge-free' : 'badge-paid'}">${item.is_free ? 'Бесплатно' : 'Уточнить оплату'}</span>
+              <span class="badge badge-index">${item.indexing}</span>
+              <span class="badge badge-source">${item.category} · ${item.source_name}</span>
+            </div>
+            <div class="score">Релевантность ${item.relevance_score}%</div>
+          </div>
+          <a class="card-title" href="${item.page_url}" target="_blank" rel="noopener noreferrer">${item.title}</a>
+          <div class="card-summary">${item.summary}</div>
+          <div class="card-meta">
+            <span>Срок подачи: <strong>${item.deadline}</strong></span>
+            <span>Политика ИИ: <strong>${item.ai_policy}</strong></span>
+          </div>
+          <div class="card-actions">
+            <a class="btn btn-primary" href="${item.page_url}" target="_blank" rel="noopener noreferrer">Перейти на страницу</a>
+            <button class="btn btn-secondary" type="button">Скачать инфописьмо и заявку</button>
+          </div>
+        `;
+        card.querySelector('button').addEventListener('click', () => downloadInfoLetter(item));
+        container.appendChild(card);
+      });
+    }
+
+    document.getElementById('searchInput').addEventListener('input', renderFeed);
+    document.getElementById('categoryFilter').addEventListener('change', renderFeed);
+    document.getElementById('freeFilter').addEventListener('change', renderFeed);
+    document.getElementById('indexFilter').addEventListener('change', renderFeed);
+
+    loadData();
+  </script>
+</body>
+</html>
