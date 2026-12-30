@@ -2,351 +2,267 @@ import os
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
-import google.generativeai as genai
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-if GEMINI_API_KEY:
-    genai.configure(api_key=GEMINI_API_KEY)
+API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+PROXYAPI_URL = "https://api.proxyapi.ru/openai/v1/chat/completions"
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"
 }
 
 SOURCES = [
-    # 1. КРУПНЫЕ АГРЕГАТОРЫ КОНФЕРЕНЦИЙ И СТАТЕЙ (8)
-    {"name": "Конференции.ру (Все)", "category": "Агрегаторы", "url": "https://konferencii.ru/"},
-    {"name": "Конференции.ру (Педагогика)", "category": "Агрегаторы", "url": "https://konferencii.ru/catalog/pedagogika"},
-    {"name": "Конференции.ру (Социология)", "category": "Агрегаторы", "url": "https://konferencii.ru/catalog/sociologiya"},
-    {"name": "Ломоносов МГУ", "category": "Агрегаторы", "url": "https://lomonosov-msu.ru/rus/event/"},
-    {"name": "Информио (Мероприятия)", "category": "Агрегаторы", "url": "https://www.informio.ru/events/"},
-    {"name": "Информио (Конкурсы)", "category": "Агрегаторы", "url": "https://www.informio.ru/competitions/"},
-    {"name": "Наука и образование он-лайн", "category": "Агрегаторы", "url": "https://eee-science.ru/"},
-    {"name": "Портал Слово (Наука)", "category": "Агрегаторы", "url": "https://portal-slovo.ru/"},
-
-    # 2. ВЕДУЩИЕ ВУЗЫ И НИИ РОССИИ (15)
-    {"name": "УрФУ (Наука)", "category": "Вузы и НИИ", "url": "https://urfu.ru/ru/science/"},
-    {"name": "УрФУ (ИФКСиМП)", "category": "Вузы и НИИ", "url": "https://ifksimp.urfu.ru/ru/"},
-    {"name": "МГУ (Научные мероприятия)", "category": "Вузы и НИИ", "url": "https://www.msu.ru/science/"},
-    {"name": "СПбГУ (Конференции)", "category": "Вузы и НИИ", "url": "https://spbu.ru/science/conferences"},
-    {"name": "НИУ ВШЭ (Конференции)", "category": "Вузы и НИИ", "url": "https://www.hse.ru/science/conferences/"},
-    {"name": "РАНХиГС (Наука и конференции)", "category": "Вузы и НИИ", "url": "https://www.ranepa.ru/nauka/"},
-    {"name": "МПГУ (Научные мероприятия)", "category": "Вузы и НИИ", "url": "https://mpgu.su/nauka/"},
-    {"name": "РГПУ им. Герцена (Наука)", "category": "Вузы и НИИ", "url": "https://www.herzen.spb.ru/main/science/"},
-    {"name": "СурГПУ (Наука и конференции)", "category": "Вузы и НИИ", "url": "https://www.surgpu.ru/nauka/"},
-    {"name": "КФУ (Наука)", "category": "Вузы и НИИ", "url": "https://kpfu.ru/science"},
-    {"name": "ТГУ (Научные мероприятия)", "category": "Вузы и НИИ", "url": "https://www.tsu.ru/science/"},
-    {"name": "ЮФУ (Наука)", "category": "Вузы и НИИ", "url": "https://sfedu.ru/www/stat_pages22.show?p=SCI/main/M"},
-    {"name": "РУДН (Конференции)", "category": "Вузы и НИИ", "url": "https://www.rudn.ru/science/conferences"},
-    {"name": "Финансовый университет (Наука)", "category": "Вузы и НИИ", "url": "http://www.fa.ru/science/Pages/Home.aspx"},
-    {"name": "МГПУ (Научные события)", "category": "Вузы и НИИ", "url": "https://www.mgpu.ru/science/"},
-
-    # 3. БЕСПЛАТНЫЕ И ПРОФИЛЬНЫЕ ЖУРНАЛЫ РИНЦ И ВАК (18)
-    {"name": "Журнал «Вопросы цифрового образования»", "category": "Каталоги РИНЦ/ВАК", "url": "https://vco.mpgu.su/"},
-    {"name": "Журнал «Аграрное образование и наука»", "category": "Каталоги РИНЦ/ВАК", "url": "http://aon.urgau.ru/"},
-    {"name": "Журнал «Педагогическое образование в России» (УрГПУ)", "category": "Каталоги РИНЦ/ВАК", "url": "http://journals.uspu.ru/index.php/ped"},
-    {"name": "Журнал «Известия УрФУ. Серия 1»", "category": "Каталоги РИНЦ/ВАК", "url": "https://journals.urfu.ru/index.php/Izvestia1"},
-    {"name": "Журнал «Известия УрФУ. Серия 3 (Общественные науки)»", "category": "Каталоги РИНЦ/ВАК", "url": "https://journals.urfu.ru/index.php/Izvestia3"},
-    {"name": "Журнал «Молодёжная политика в современной России»", "category": "Каталоги РИНЦ/ВАК", "url": "https://elibrary.ru/"},
-    {"name": "Журнал «Высшее образование в России»", "category": "Каталоги РИНЦ/ВАК", "url": "https://vovr.elpub.ru/jour"},
-    {"name": "Журнал «Вопросы образования» (НИУ ВШЭ)", "category": "Каталоги РИНЦ/ВАК", "url": "https://vo.hse.ru/"},
-    {"name": "Журнал «Педагогика и просвещение» (NB-Media)", "category": "Каталоги РИНЦ/ВАК", "url": "https://nbpublish.com/ppmag/"},
-    {"name": "Журнал «Социодинамика» (NB-Media)", "category": "Каталоги РИНЦ/ВАК", "url": "https://nbpublish.com/prmag/"},
-    {"name": "Журнал «Современное образование»", "category": "Каталоги РИНЦ/ВАК", "url": "https://nbpublish.com/mkmag/"},
-    {"name": "Журнал «Цифровая социология» (ГУУ)", "category": "Каталоги РИНЦ/ВАК", "url": "https://digitalsociology.guu.ru/jour"},
-    {"name": "Журнал «Образование и наука» (РГППУ)", "category": "Каталоги РИНЦ/ВАК", "url": "https://www.edscience.ru/jour"},
-    {"name": "Журнал «Мониторинг общественного мнения» (ВЦИОМ)", "category": "Каталоги РИНЦ/ВАК", "url": "https://monitoringjournal.ru/index.php/monitoring"},
-    {"name": "Журнал «Мир науки. Педагогика и психология»", "category": "Каталоги РИНЦ/ВАК", "url": "https://mir-nauki.com/"},
-    {"name": "Журнал «Мир науки. Социология, филология, культурология»", "category": "Каталоги РИНЦ/ВАК", "url": "https://sfk-mn.ru/"},
-    {"name": "Журнал «Молодой учёный»", "category": "Каталоги РИНЦ/ВАК", "url": "https://moluch.ru/"},
-    {"name": "Журнал «Вестник СурГПУ»", "category": "Каталоги РИНЦ/ВАК", "url": "http://vestnik.surgpu.ru/"},
-
-    # 4. МОЛОДЁЖНЫЕ И ГРАНТОВЫЕ ПЛАТФОРМЫ (5)
+    {"name": "Конференции.ру (Педагогика)", "category": "Агрегаторы", "url": "https://konferencii.ru/rubric/pedagogika"},
+    {"name": "Конференции.ру (Социология)", "category": "Агрегаторы", "url": "https://konferencii.ru/rubric/sociologiya"},
+    {"name": "Конференции.ру (Информатика и ИИ)", "category": "Агрегаторы", "url": "https://konferencii.ru/rubric/informatika"},
+    {"name": "Ломоносов МГУ", "category": "Агрегаторы", "url": "https://lomonosov-msu.ru/rus/event/request/"},
+    {"name": "Информио", "category": "Агрегаторы", "url": "https://www.informio.ru/conferences"},
+    {"name": "Наука и образование он-лайн", "category": "Агрегаторы", "url": "https://eee-science.ru/konferencii/"},
+    {"name": "Академия Естествознания", "category": "Агрегаторы", "url": "https://science-education.ru/ru/conference"},
+    {"name": "УрФУ (Наука и конференции)", "category": "Вузы", "url": "https://urfu.ru/ru/science/conferences/"},
+    {"name": "ИФКСиМП УрФУ", "category": "Вузы", "url": "https://ifksimp.urfu.ru/ru/science/"},
+    {"name": "МГУ им. М.В. Ломоносова", "category": "Вузы", "url": "https://www.msu.ru/science/"},
+    {"name": "СПбГУ (Мероприятия)", "category": "Вузы", "url": "https://events.spbu.ru/"},
+    {"name": "НИУ ВШЭ (Конференции)", "category": "Вузы", "url": "https://www.hse.ru/science/conferences/"},
+    {"name": "РАНХиГС (Наука)", "category": "Вузы", "url": "https://www.ranepa.ru/nauka/"},
+    {"name": "МПГУ (Конференции)", "category": "Вузы", "url": "https://mpgu.su/nauka/konferencii/"},
+    {"name": "РГПУ им. А.И. Герцена", "category": "Вузы", "url": "https://www.herzen.spb.ru/science/"},
+    {"name": "СурГПУ (Конференции)", "category": "Вузы", "url": "https://www.surgpu.ru/nauka/konferencii/"},
+    {"name": "КФУ (Научные мероприятия)", "category": "Вузы", "url": "https://kpfu.ru/science/conferences"},
+    {"name": "ТГУ (Конференции)", "category": "Вузы", "url": "https://www.tsu.ru/science/conferences/"},
+    {"name": "ЮФУ (Наука)", "category": "Вузы", "url": "https://sfedu.ru/www/stat_pages22.show?p=NCN/N12142/P"},
+    {"name": "УрГПУ (Наука)", "category": "Вузы", "url": "https://uspu.ru/science/"},
+    {"name": "РГСУ (Научные мероприятия)", "category": "Вузы", "url": "https://rgsu.net/science/"},
+    {"name": "Аграрное образование и наука", "category": "Журналы РИНЦ/ВАК", "url": "https://agronauka.urgau.ru/"},
+    {"name": "Педагогическое образование в России", "category": "Журналы РИНЦ/ВАК", "url": "https://pedobrazovanie.ru/"},
+    {"name": "Известия УрФУ (Сер. 1)", "category": "Журналы РИНЦ/ВАК", "url": "https://journals.urfu.ru/index.php/Izvestia1"},
+    {"name": "Вопросы образования (ВШЭ)", "category": "Журналы РИНЦ/ВАК", "url": "https://vo.hse.ru/"},
+    {"name": "Высшее образование в России", "category": "Журналы РИНЦ/ВАК", "url": "https://vovr.elpub.ru/jour"},
+    {"name": "Образование и наука", "category": "Журналы РИНЦ/ВАК", "url": "https://www.edscience.ru/jour"},
+    {"name": "Мир науки. Педагогика и психология", "category": "Журналы РИНЦ/ВАК", "url": "https://mir-nauki.com/"},
+    {"name": "Мир науки. Социология, филология, культурология", "category": "Журналы РИНЦ/ВАК", "url": "https://sfk-mn.ru/"},
+    {"name": "Цифровая социология", "category": "Журналы РИНЦ/ВАК", "url": "https://digitalsociology.guu.ru/jour"},
+    {"name": "Социологические исследования (СОЦИС)", "category": "Журналы РИНЦ/ВАК", "url": "https://www.isras.ru/socis.html"},
+    {"name": "Мониторинг общественного мнения", "category": "Журналы РИНЦ/ВАК", "url": "https://monitoringjournal.ru/index.php/monitoring"},
+    {"name": "Вестник МГУ. Социология и политология", "category": "Журналы РИНЦ/ВАК", "url": "https://vestnik.socio.msu.ru/jour"},
+    {"name": "Информатика и образование", "category": "Журналы РИНЦ/ВАК", "url": "https://info.infojournal.ru/jour"},
+    {"name": "Открытое образование", "category": "Журналы РИНЦ/ВАК", "url": "https://openedu.rea.ru/jour"},
+    {"name": "Психолого-педагогические исследования", "category": "Журналы РИНЦ/ВАК", "url": "https://psyjournals.ru/journals/psyedu"},
+    {"name": "Перспективы науки и образования", "category": "Журналы РИНЦ/ВАК", "url": "https://pnojournal.wordpress.com/"},
+    {"name": "Вестник СурГПУ", "category": "Журналы РИНЦ/ВАК", "url": "https://vestnik.surgpu.ru/"},
+    {"name": "Молодой учёный (Спецвыпуски)", "category": "Журналы РИНЦ/ВАК", "url": "https://moluch.ru/"},
     {"name": "Росмолодёжь.События", "category": "Гранты и форумы", "url": "https://events.myrosmol.ru/"},
-    {"name": "Всероссийский проект «Твой Ход»", "category": "Гранты и форумы", "url": "https://tvoyhod.online/"},
-    {"name": "Платформа «Россия — страна возможностей»", "category": "Гранты и форумы", "url": "https://rsv.ru/"},
-    {"name": "Десятилетие науки и технологий (Наука.рф)", "category": "Гранты и форумы", "url": "https://xn--80aa3ak5a.xn--p1ai/"},
-    {"name": "Фонд президентских грантов и конкурсы", "category": "Гранты и форумы", "url": "https://xn--80afcdbalict6afooklqi5o.xn--p1ai/"},
-
-    # 5. НАУЧНЫЕ ТЕЛЕГРАМ-КАНАЛЫ С ИНФОПИСЬМАМИ (12)
-    {"name": "ТГ: Конференции и гранты", "category": "Телеграм и ВК", "url": "https://t.me/s/konferencii_granty"},
-    {"name": "ТГ: Наука.рф (Официальный)", "category": "Телеграм и ВК", "url": "https://t.me/s/naukarf_official"},
-    {"name": "ТГ: Совет молодых учёных УрФУ", "category": "Телеграм и ВК", "url": "https://t.me/s/smu_urfu"},
-    {"name": "ТГ: Научный дайджест / Конференции", "category": "Телеграм и ВК", "url": "https://t.me/s/science_digest_ru"},
-    {"name": "ТГ: Гранты, стажировки, конференции", "category": "Телеграм и ВК", "url": "https://t.me/s/grant_stipendia"},
-    {"name": "ТГ: Публикации РИНЦ и ВАК", "category": "Телеграм и ВК", "url": "https://t.me/s/publikacii_rinc_vak"},
-    {"name": "ТГ: Молодые учёные России", "category": "Телеграм и ВК", "url": "https://t.me/s/young_scientists_ru"},
-    {"name": "ТГ: Ломоносов МГУ (Новости)", "category": "Телеграм и ВК", "url": "https://t.me/s/lomonosov_msu"},
-    {"name": "ТГ: Твой Ход (Официальный)", "category": "Телеграм и ВК", "url": "https://t.me/s/tvoyhod_official"},
-    {"name": "ТГ: Росмолодёжь", "category": "Телеграм и ВК", "url": "https://t.me/s/rosmolodez"},
-    {"name": "ТГ: Цифровое образование и ИИ", "category": "Телеграм и ВК", "url": "https://t.me/s/digital_edu_ai"},
-    {"name": "ТГ: Социология и молодёжь", "category": "Телеграм и ВК", "url": "https://t.me/s/sociology_youth"}
+    {"name": "Твой Ход", "category": "Гранты и форумы", "url": "https://tvoyhod.online/"},
+    {"name": "Россия — страна возможностей", "category": "Гранты и форумы", "url": "https://rsv.ru/"},
+    {"name": "Движение Первых (Проекты)", "category": "Гранты и форумы", "url": "https://будьвдвижении.рф/"},
+    {"name": "Наука.рф (Мероприятия)", "category": "Гранты и форумы", "url": "https://xn--80aa3ak5a.xn--p1ai/events/"},
+    {"name": "Я — профессионал", "category": "Гранты и форумы", "url": "https://yandex.ru/profi/"},
+    {"name": "ТГ: Конференции и гранты", "category": "Телеграм-каналы", "url": "https://t.me/s/konf_grant"},
+    {"name": "ТГ: Научные конференции РФ", "category": "Телеграм-каналы", "url": "https://t.me/s/sci_conf"},
+    {"name": "ТГ: Гранты и конкурсы", "category": "Телеграм-каналы", "url": "https://t.me/s/grants_ru"},
+    {"name": "ТГ: Молодые учёные России", "category": "Телеграм-каналы", "url": "https://t.me/s/young_scientists_rf"},
+    {"name": "ТГ: Совет молодых учёных УрФУ", "category": "Телеграм-каналы", "url": "https://t.me/s/smu_urfu"},
+    {"name": "ТГ: Наука УрФУ", "category": "Телеграм-каналы", "url": "https://t.me/s/science_urfu"},
+    {"name": "ТГ: Вышка для своих (Наука)", "category": "Телеграм-каналы", "url": "https://t.me/s/hse_science"},
+    {"name": "ТГ: Росмолодёжь.Гранты", "category": "Телеграм-каналы", "url": "https://t.me/s/rosmolodez_grants"},
+    {"name": "ТГ: Твой Ход", "category": "Телеграм-каналы", "url": "https://t.me/s/tvoyhodonline"},
+    {"name": "ТГ: Педагогика и образование", "category": "Телеграм-каналы", "url": "https://t.me/s/pedagogika_nauka"},
+    {"name": "ТГ: Социология и исследования", "category": "Телеграм-каналы", "url": "https://t.me/s/socio_research"},
+    {"name": "ТГ: ИИ в науке и образовании", "category": "Телеграм-каналы", "url": "https://t.me/s/ai_education_ru"}
 ]
 
 KEYWORDS = [
-    "конференц", "форум", "журнал", "стать", "сборник", "науч", "молод",
-    "педагог", "социолог", "искусственн", "интеллект", "цифров", "образован",
-    "олимпиад", "конкурс", "выпуск", "номер", "прием", "приём", "заявк", "ринц", "вак"
+    "конференц", "журнал", "стать", "публикац", "ринц", "вак", "форум",
+    "молодеж", "молодёж", "педагог", "социолог", "образован", "цифров",
+    "искусственн", "интеллект", "студент", "конкурс", "грант", "сборник"
 ]
 
-def fetch_raw_items():
-    collected = []
-    stats = {"success": 0, "failed": 0}
-    
-    for src in SOURCES:
-        try:
-            resp = requests.get(src["url"], headers=HEADERS, timeout=12)
-            if resp.status_code != 200:
-                stats["failed"] += 1
-                continue
-            soup = BeautifulSoup(resp.text, "html.parser")
-            stats["success"] += 1
-            
-            if "t.me/s/" in src["url"]:
-                messages = soup.select(".tgme_widget_message_wrap")[-10:]
-                for msg in messages:
-                    text_el = msg.select_one(".tgme_widget_message_text")
-                    link_el = msg.select_one(".tgme_widget_message_date")
-                    doc_el = msg.select_one("a.tgme_widget_message_document_wrap")
-                    if text_el:
-                        raw_text = text_el.get_text(" ", strip=True)
-                        if len(raw_text) < 40:
-                            continue
-                        if not any(k in raw_text.lower() for k in KEYWORDS):
-                            continue
-                        post_url = link_el["href"] if link_el and link_el.has_attr("href") else src["url"]
-                        doc_url = doc_el["href"] if doc_el and doc_el.has_attr("href") else ""
-                        collected.append({
-                            "source_name": src["name"],
-                            "category": src["category"],
-                            "page_url": post_url,
-                            "doc_url": doc_url,
-                            "raw_text": raw_text[:1200]
-                        })
-            else:
-                links = soup.find_all("a", href=True)
-                seen_urls = set()
-                for a in links:
-                    title = a.get_text(" ", strip=True)
-                    href = a["href"].strip()
-                    if len(title) < 22 or len(title) > 260:
-                        continue
-                    if not any(k in title.lower() for k in KEYWORDS):
-                        continue
-                    if href.startswith("/"):
-                        base = "/".join(src["url"].split("/")[:3])
-                        href = base + href
-                    elif not href.startswith("http"):
-                        continue
-                    if href in seen_urls:
-                        continue
-                    seen_urls.add(href)
-                    
-                    doc_link = ""
-                    if any(ext in href.lower() for ext in [".pdf", ".doc", ".docx", ".rtf"]):
-                        doc_link = href
-                        
-                    collected.append({
-                        "source_name": src["name"],
-                        "category": src["category"],
-                        "page_url": href,
-                        "doc_url": doc_link,
-                        "raw_text": title
-                    })
-                    if len(seen_urls) >= 8:
-                        break
-        except Exception as e:
-            stats["failed"] += 1
-            print(f"[Пропуск] {src['name']}: {e}")
-        time.sleep(0.25)
-        
-    print(f"Опрошено источников: {len(SOURCES)} | Успешно: {stats['success']} | Недоступно: {stats['failed']}")
-    return collected
-
-def analyze_batch_with_gemini(batch, batch_idx):
-    if not GEMINI_API_KEY or not batch:
-        return fallback_format(batch, batch_idx)
-        
-    model = genai.GenerativeModel("gemini-2.5-flash")
-    prompt = f"""
-Ты — научный ИИ-анализатор. Проанализируй список объявлений с сайтов конференций, вузов, журналов РИНЦ/ВАК и Телеграм-каналов.
-Отфильтруй навигационные ссылки (например, «Архив номеров», «Редколлегия», «Контакты») и оставь ТОЛЬКО реальные научные конференции, конкурсы статей, наборы в журналы и форумы.
-
-Для каждого подходящего элемента верни JSON-объект со следующими полями:
-- "id": уникальная строка ("item_{batch_idx}_1", "item_{batch_idx}_2" и т.д.)
-- "title": чистое, понятное название мероприятия или журнала
-- "category": одна из категорий ("Агрегаторы", "Вузы и НИИ", "Каталоги РИНЦ/ВАК", "Гранты и форумы", "Телеграм и ВК")
-- "source_name": название источника из входных данных
-- "page_url": точная ссылка на страницу из входных данных
-- "doc_url": точная ссылка на документ из входных данных (или пустая строка "")
-- "is_free": true (если бесплатно или нет упоминания оргвзноса), false (если точно платно)
-- "indexing": "РИНЦ", "ВАК", "РИНЦ / ВАК" или "Сборник"
-- "ai_policy": "Разрешено с декларацией", "Лояльно / не запрещено" или "Уточнить в редакции"
-- "deadline": дата дедлайна в формате "ДД.ММ.ГГГГ" или "Приём открыт"
-- "relevance_score": оценка от 1 до 100 (максимальный балл за темы: организация работы с молодёжью, педагогика, социология, ИИ в образовании, цифровизация, бесплатная публикация)
-- "summary": краткая выжимка условий (1-2 предложения без лишних знаков препинания)
-
-Верни ТОЛЬКО валидный JSON-массив без markdown-разметки.
-Входные данные:
-{json.dumps(batch, ensure_ascii=False)}
-"""
+def scrape_telegram(source):
+    items = []
     try:
-        response = model.generate_content(prompt)
-        clean_json = re.sub(r"^```json|```$", "", response.text.strip(), flags=re.MULTILINE).strip()
-        parsed = json.loads(clean_json)
-        if isinstance(parsed, list):
-            return parsed
-    except Exception as e:
-        print(f"Ошибка Gemini API в пакете {batch_idx}: {e}")
-    return fallback_format(batch, batch_idx)
+        resp = requests.get(source["url"], headers=HEADERS, timeout=12)
+        if resp.status_code != 200:
+            return items
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for msg in soup.select(".tgme_widget_message_wrap")[-12:]:
+            text_el = msg.select_one(".tgme_widget_message_text")
+            if not text_el:
+                continue
+            text = text_el.get_text(" ", strip=True)
+            if len(text) < 40 or not any(k in text.lower() for k in KEYWORDS):
+                continue
+            link_el = msg.select_one("a.tgme_widget_message_date")
+            post_url = link_el["href"] if link_el and link_el.has_attr("href") else source["url"]
+            doc_url = ""
+            for a in msg.select("a[href]"):
+                href = a["href"]
+                if any(ext in href.lower() for ext in [".pdf", ".doc", ".docx", ".rtf", "disk.yandex", "drive.google"]):
+                    doc_url = href
+                    break
+            title = text[:115].strip() + ("..." if len(text) > 115 else "")
+            items.append({
+                "title": title,
+                "source": source["name"],
+                "category": source["category"],
+                "url": post_url,
+                "doc_url": doc_url,
+                "snippet": text[:500]
+            })
+    except Exception:
+        pass
+    return items
 
-def fallback_format(batch, batch_idx):
-    results = []
-    nav_words = ["архив", "контакты", "редакция", "правила для авторов", "о журнале", "главная"]
-    for idx, item in enumerate(batch, start=1):
-        txt = item["raw_text"]
-        if any(nw == txt.lower().strip() for nw in nav_words):
-            continue
-        is_free = "платн" not in txt.lower() and "взнос" not in txt.lower()
-        indexing = "ВАК" if "вак" in txt.lower() else ("РИНЦ" if "ринц" in txt.lower() else "РИНЦ / Сборник")
-        results.append({
-            "id": f"auto_{batch_idx}_{idx}",
-            "title": txt[:150],
-            "category": item["category"],
-            "source_name": item["source_name"],
-            "page_url": item["page_url"],
-            "doc_url": item["doc_url"],
+def scrape_web(source):
+    items = []
+    try:
+        resp = requests.get(source["url"], headers=HEADERS, timeout=12)
+        if resp.status_code != 200:
+            return items
+        soup = BeautifulSoup(resp.text, "html.parser")
+        seen_urls = set()
+        for a in soup.select("a[href]"):
+            text = a.get_text(" ", strip=True)
+            href = a["href"].strip()
+            if len(text) < 25 or len(text) > 220:
+                continue
+            if not any(k in text.lower() for k in KEYWORDS):
+                continue
+            full_url = urljoin(source["url"], href)
+            if not full_url.startswith("http") or full_url in seen_urls:
+                continue
+            seen_urls.add(full_url)
+            items.append({
+                "title": text,
+                "source": source["name"],
+                "category": source["category"],
+                "url": full_url,
+                "doc_url": full_url if any(ext in full_url.lower() for ext in [".pdf", ".doc", ".docx"]) else "",
+                "snippet": text
+            })
+            if len(items) >= 8:
+                break
+    except Exception:
+        pass
+    return items
+
+def fallback_format(raw_items, today_str):
+    formatted = []
+    for idx, it in enumerate(raw_items):
+        low = (it["title"] + " " + it["snippet"]).lower()
+        is_free = not any(w in low for w in ["оргвзнос", "платн", "оплата публикации", "руб."])
+        indexing = "ВАК" if "вак" in low else ("РИНЦ" if "ринц" in low or "журнал" in it["category"].lower() else "Сборник / РИНЦ")
+        ai_policy = "Разрешён с декларацией" if any(w in low for w in ["ии", "искусственн", "цифров"]) else "Уточнить в письме"
+        formatted.append({
+            "id": f"item_{idx}_{int(time.time())}",
+            "title": it["title"],
+            "source": it["source"],
+            "category": it["category"],
+            "url": it["url"],
+            "doc_url": it["doc_url"],
             "is_free": is_free,
             "indexing": indexing,
-            "ai_policy": "Разрешено с декларацией",
+            "ai_policy": ai_policy,
             "deadline": "Приём открыт",
-            "relevance_score": 88 if is_free else 62,
-            "summary": "Автоматически найдено в ленте источника. Перейдите по ссылке для просмотра полного информационного письма."
+            "relevance": 85 if any(w in low for w in ["молодеж", "педагог", "социолог", "искусственн"]) else 70,
+            "summary": it["snippet"][:220],
+            "updated_at": today_str
         })
-    return results
+    return formatted
 
-def get_seed_data():
-    return [
-        {
-            "id": "seed_1",
-            "title": "IV Всероссийская научно-практическая конференция «Цифровые инструменты в образовании» (СурГПУ)",
-            "category": "Вузы и НИИ",
-            "source_name": "СурГПУ (Наука и конференции)",
-            "page_url": "https://www.surgpu.ru/nauka/",
-            "doc_url": "",
-            "is_free": True,
-            "indexing": "РИНЦ",
-            "ai_policy": "Разрешено с декларацией",
-            "deadline": "02.04.2027",
-            "relevance_score": 99,
-            "summary": "Бесплатная публикация в сборнике РИНЦ. Принимаются статьи по применению ИИ и цифровых технологий в образовательной среде."
-        },
-        {
-            "id": "seed_2",
-            "title": "Международный научный форум студентов, аспирантов и молодых учёных «Ломоносов»",
-            "category": "Агрегаторы",
-            "source_name": "Ломоносов МГУ",
-            "page_url": "https://lomonosov-msu.ru/rus/event/",
-            "doc_url": "",
-            "is_free": True,
-            "indexing": "РИНЦ",
-            "ai_policy": "Разрешено с декларацией",
-            "deadline": "15.03.2027",
-            "relevance_score": 97,
-            "summary": "Бесплатное участие и публикация тезисов в РИНЦ по секциям социологии, педагогики и молодёжной политики."
-        },
-        {
-            "id": "seed_3",
-            "title": "Научный журнал «Аграрное образование и наука» (УрГАУ)",
-            "category": "Каталоги РИНЦ/ВАК",
-            "source_name": "Журнал «Аграрное образование и наука»",
-            "page_url": "http://aon.urgau.ru/",
-            "doc_url": "",
-            "is_free": True,
-            "indexing": "РИНЦ",
-            "ai_policy": "Разрешено с декларацией",
-            "deadline": "Приём открыт",
-            "relevance_score": 96,
-            "summary": "Бесплатная публикация статей в сетевом научном журнале РИНЦ при наличии рецензии доктора или кандидата наук."
-        },
-        {
-            "id": "seed_4",
-            "title": "Научный журнал «Вопросы цифрового образования» (МПГУ)",
-            "category": "Каталоги РИНЦ/ВАК",
-            "source_name": "Журнал «Вопросы цифрового образования»",
-            "page_url": "https://vco.mpgu.su/",
-            "doc_url": "",
-            "is_free": True,
-            "indexing": "РИНЦ",
-            "ai_policy": "Разрешено с декларацией",
-            "deadline": "Приём открыт",
-            "relevance_score": 96,
-            "summary": "Профильный рецензируемый журнал по цифровизации обучения и нейросетевым технологиям в педагогике."
-        },
-        {
-            "id": "seed_5",
-            "title": "Научный журнал «Педагогическое образование в России» (УрГПУ)",
-            "category": "Каталоги РИНЦ/ВАК",
-            "source_name": "Журнал «Педагогическое образование в России» (УрГПУ)",
-            "page_url": "http://journals.uspu.ru/index.php/ped",
-            "doc_url": "",
-            "is_free": True,
-            "indexing": "ВАК",
-            "ai_policy": "Уточнить в редакции",
-            "deadline": "Ежемесячно",
-            "relevance_score": 94,
-            "summary": "Рецензируемый журнал из перечня ВАК с бесплатной публикацией для аспирантов и соискателей при соблюдении требований редакции."
-        },
-        {
-            "id": "seed_6",
-            "title": "Научный журнал «Мир науки. Педагогика и психология»",
-            "category": "Каталоги РИНЦ/ВАК",
-            "source_name": "Журнал «Мир науки. Педагогика и психология»",
-            "page_url": "https://mir-nauki.com/",
-            "doc_url": "",
-            "is_free": True,
-            "indexing": "ВАК",
-            "ai_policy": "Разрешено с декларацией",
-            "deadline": "Приём открыт",
-            "relevance_score": 93,
-            "summary": "Сетевой научный журнал ВАК, принимающий статьи по педагогике, психологии и работе с молодёжью."
-        }
-    ]
+def analyze_with_proxyapi(raw_items, today_str):
+    if not API_KEY or not raw_items:
+        return fallback_format(raw_items, today_str)
 
-def main():
-    raw_items = fetch_raw_items()
-    analyzed_all = []
-    
-    batch_size = 35
+    results = []
+    batch_size = 20
+    headers = {
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json"
+    }
+
     for i in range(0, len(raw_items), batch_size):
         batch = raw_items[i:i + batch_size]
-        analyzed_batch = analyze_batch_with_gemini(batch, i // batch_size + 1)
-        analyzed_all.extend(analyzed_batch)
+        prompt = (
+            "Ты научный редактор. Проанализируй список найденных анонсов конференций, форумов и журналов. "
+            "Отфильтруй навигационный мусор (например, просто 'Архив номеров', 'Контакты', 'Редколлегия'). "
+            "Для каждого подходящего события верни JSON-массив объектов со строгими ключами: "
+            "index (число из входного списка), title (очищенный заголовок), is_free (true если бесплатно или не указан взнос, false если платно), "
+            "indexing ('ВАК', 'РИНЦ' или 'Без индексации'), ai_policy ('Разрешён' если тематика связана с ИИ/цифровизацией или лояльна, иначе 'Не указано'), "
+            "deadline (срок подачи если виден в тексте, иначе 'Приём открыт'), relevance (оценка от 1 до 100 по темам: молодёжная политика, педагогика, социология, ИИ в образовании), "
+            "summary (краткое описание в 1-2 предложения без двоеточий). Верни ТОЛЬКО чистый JSON-массив без markdown.\n\n"
+            f"Входные данные: {json.dumps([{'index': idx, 'title': x['title'], 'source': x['source'], 'snippet': x['snippet'][:300]} for idx, x in enumerate(batch)], ensure_ascii=False)}"
+        )
+
+        payload = {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2
+        }
+
+        try:
+            r = requests.post(PROXYAPI_URL, headers=headers, json=payload, timeout=45)
+            r.raise_for_status()
+            content = r.json()["choices"][0]["message"]["content"].strip()
+            content = re.sub(r"^```json\s*|\s*```$", "", content, flags=re.MULTILINE).strip()
+            parsed = json.loads(content)
+            for p in parsed:
+                orig_idx = p.get("index")
+                if orig_idx is not None and 0 <= orig_idx < len(batch):
+                    orig = batch[orig_idx]
+                    results.append({
+                        "id": f"ai_{i}_{orig_idx}_{int(time.time())}",
+                        "title": p.get("title", orig["title"]),
+                        "source": orig["source"],
+                        "category": orig["category"],
+                        "url": orig["url"],
+                        "doc_url": orig["doc_url"],
+                        "is_free": bool(p.get("is_free", True)),
+                        "indexing": p.get("indexing", "РИНЦ"),
+                        "ai_policy": p.get("ai_policy", "Не указано"),
+                        "deadline": p.get("deadline", "Приём открыт"),
+                        "relevance": int(p.get("relevance", 75)),
+                        "summary": p.get("summary", orig["snippet"][:200]),
+                        "updated_at": today_str
+                    })
+        except Exception as e:
+            print(f"Ошибка пакета {i}: {e}")
+            results.extend(fallback_format(batch, today_str))
         time.sleep(1)
-        
+
+    return results
+
+def main():
+    yekb_tz = timezone(timedelta(hours=5))
+    today_str = datetime.now(yekb_tz).strftime("%d.%m.%Y %H:%M (ЕКБ)")
+    raw_items = []
     seen_titles = set()
-    final_items = []
-    for item in get_seed_data() + analyzed_all:
-        norm = re.sub(r"\W+", "", item.get("title", "").lower())[:55]
-        if norm and norm not in seen_titles:
-            seen_titles.add(norm)
-            final_items.append(item)
-            
-    final_items.sort(key=lambda x: x.get("relevance_score", 50), reverse=True)
-    
+
+    for src in SOURCES:
+        found = scrape_telegram(src) if "t.me/s/" in src["url"] else scrape_web(src)
+        for item in found:
+            norm_title = re.sub(r"\W+", "", item["title"].lower())[:45]
+            if norm_title and norm_title not in seen_titles:
+                seen_titles.add(norm_title)
+                raw_items.append(item)
+
+    analyzed = analyze_with_proxyapi(raw_items[:120], today_str)
+    analyzed.sort(key=lambda x: x.get("relevance", 0), reverse=True)
+
     output = {
-        "updated_at": datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M UTC"),
-        "sources_count": len(SOURCES),
-        "total_count": len(final_items),
-        "items": final_items
+        "last_updated": today_str,
+        "total_sources": len(SOURCES),
+        "total_items": len(analyzed),
+        "items": analyzed
     }
-    
+
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
-    print(f"Успешно завершено. Источников в базе: {len(SOURCES)}, итоговых карточек: {len(final_items)}")
+
+    print(f"Готово! Собрано и обработано записей: {len(analyzed)}")
 
 if __name__ == "__main__":
     main()
